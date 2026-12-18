@@ -114,16 +114,22 @@ MindIE Motor Coordinator 采用多进程 POSIX 共享内存（SHM）维护所有
 
 ## 2. F128 核心设计思想
 
-### 2.1 四元组账本身份模型：Endpoint、Slot、`slot_tag` 与 `shm_epoch`
+### 2.1 账本全局唯一身份模型：`(shm_epoch, slot, slot_tag)` 三元组与 Endpoint 映射
 
-F128 严格区分“逻辑端点”、“物理槽位”与“物理代次”三个概念：
+在共享内存中，**“一份账本生命周期”**指某个端点从**注册进物理槽位**到**下线/槽位失效**为止的一整段独立记账周期。即使同一个 `(instance_id, endpoint_id)` 下线后再重新上线，它在账本层面也是全新的生命周期，旧请求绝不能写入或扣减新账本。
 
-- **Endpoint**：提供推理服务的逻辑实体，由 `(instance_id, endpoint_id)` 及地址端口标识。
-- **Slot**：共享内存中固定偏移的物理位置（槽号 `slot: u32`），回答 **“写到哪里”**。
-- **`slot_tag`**：该物理槽位当前使用的生命周期代次（30 位无符号整数，0 保留为从未分配，有效范围 $1 \sim 2^{30}-1$，约 10.7 亿代），回答 **“能否写入现在这一代”**。每个槽位独立递增；普通的负载加减、成员快照刷新、熔断与恢复**均不消耗 `slot_tag`**。
-- **`shm_epoch`**：创建共享段时生成的 128 位非零随机标识，区分同名共享段的不同段实例。
+F128 严格区分**逻辑端点身份**与**物理账本身份**：
 
-因此，一份账本生命周期的全局唯一身份由 **`(shm_epoch, slot, slot_tag)`** 确定。
+- **Endpoint `(instance_id, endpoint_id)`（逻辑身份）**：表达“推理请求最终发给谁”，在实例重启或重注册时**可以重复**，不进入 128 位硬件 CAS 比较。
+- **`(shm_epoch, slot, slot_tag)`（物理账本全局唯一身份三元组）**：全局单调、永不复用，三者缺一不可：
+
+| 组成字段 | 位宽与来源 | 回答的问题 | 变化时机 | 若缺失会出现的漏洞 |
+|---|---|---|---|---|
+| **`shm_epoch`** | 128 位非零随机数（Header） | **哪一块共享内存？** | 仅在创建新共享段时生成；同段存续期间只读不变 | 同名共享段销毁重建后，新段 Slot 1 的 `slot_tag` 重新从 1 开始，残留旧凭据 `(Slot 1, tag=1)` 可能撞写进新段 |
+| **`slot`** | 32 位槽号（数组下标） | **这段内存里的哪个物理槽位？** | 固定定位到 64 B 槽位地址（`128 + slot × 64`） | 无法确定 CAS 目标地址；且各槽位的 `slot_tag` 独立递增，不同槽可能同时处于相同 `tag` |
+| **`slot_tag`** | 30 位无符号整数（嵌入 `ledger` / `stats`，0 保留，有效 $1 \sim 2^{30}-1$，约 10.7 亿代） | **该物理槽位当前是第几代账本？** | 仅当该槽位新分配、被其他端点复用或同 ID 换新实例时 `+1`；普通负载加减、快照刷新、熔断恢复均不变 | 退化为 `master` 老问题：同一槽位从 A 复用给 B 或 A 下线重连时，旧写入/延迟释放会串写或误扣新账本 |
+
+> **直观类比**：可把 `(shm_epoch, slot, slot_tag)` 类比为酒店记账凭证中的 **`(大楼编号, 房间号, 第几任住客)`**——拆旧楼原址建新楼会换大楼编号（`shm_epoch`），房间号固定（`slot`），每换一任住客或老住客退房后再次入住都会递增任次（`slot_tag`）。Worker 选点与分配得到的 `AllocationGuard` / `TicketCore` 绑定了这三个维度：操作入口核对 `shm_epoch`、按 `slot` 寻址、再由硬件 128 位 CAS 原子校验 `slot_tag`，确保只能写入当初选中的那一代账本。
 
 ![Endpoint 与 Slot 映射及 slot_tag 代次演变](./images/endpoint_slot_map.png)
 
@@ -136,11 +142,37 @@ F128 严格区分“逻辑端点”、“物理槽位”与“物理代次”三
 | 03 B 注册复用 | Endpoint B，`VALID=1, tag=101` | `tag 100 ≠ 101` 拒绝写入，阻止 A 给 B 错加 40 |
 | 04 B 下线，A 回归 | 同 ID 的 A，`VALID=1, tag=102` | `tag 100 ≠ 102`，即使 `(iid, eid)` 完全相同也拒绝，阻止旧释放误扣新 A |
 
-> [!TIP]
-> **为什么不能直接复用现有 `writer.py` 的 `generation`？**
-> 现有 [writer.py#L188](https://gitcode.com/Ascend/MindIE-Motor/blob/ff0ffe6a570ee6743826b2c99956dbefab6ef7e7/motor/coordinator/scheduler/runtime/workload_shm/writer.py#L188) 的 `generation` 是按 `(instance_id, endpoint_id)` 逻辑对维护的。两个首次出现的不同端点 A 和 B 的逻辑 `generation` 都为 `0`，换主时不会变号！因此必须新增按物理槽位严格单调递增的 `slot_tag`，原有逻辑 `generation` 仅保留作兼容和诊断字段。
+### 2.2 `slot_tag` 与原 `generation` 的区别
 
-### 2.2 `slot_tag` 如何根治槽位复用串写
+`slot_tag` 与 `master` 现有的 `generation` **不是等价概念，核心差别在于绑定维度不同**：
+
+- 原 **`generation`**（见 [writer.py#L188](https://gitcode.com/Ascend/MindIE-Motor/blob/ff0ffe6a570ee6743826b2c99956dbefab6ef7e7/motor/coordinator/scheduler/runtime/workload_shm/writer.py#L188) 的 `self._generation.get((iid, eid), -1) + 1`）是**逻辑端点维度**的代次，按 `(instance_id, endpoint_id)` 分别计数。
+- 新增 **`slot_tag`** 是**物理槽位维度**的代次，按物理 `slot` 下标严格单调递增。
+
+正因如此，**即便把原 `generation` 塞进 128 位 CAS，也防不住不同端点间的槽位复用串写**。以物理槽位 Slot 1 经历“A 上线 → A 下线 → B 复用 → B 下线 → A 回归”为例：
+
+| 阶段 | Slot 1 当前归属 | 原 `generation`（按逻辑端点 ID 记） | 新 `slot_tag`（按物理槽位记） |
+|---|---|---|---|
+| 01 A 首次上线 | Endpoint A | `0`（A 的第 1 次） | `100` |
+| 02 A 下线 | 空闲（`VALID=0`） | — | `100`（保留历史） |
+| **03 B 首次上线复用 Slot 1** | **Endpoint B** | **`0`（B 的第 1 次，数值没变！）** | **`101`（严格 `+1`）** |
+| 04 B 下线，A 重新上线 | Endpoint A | `1`（A 的第 2 次） | `102`（严格 `+1`） |
+
+可见在第 01 步到第 03 步中，A 与 B 均为首次注册，`generation` 都是 `0` 且物理槽号都是 `1`，换主时不会变号；而 `slot_tag` 无论新进来的是新端点 B 还是重连回来的老端点 A，都会严格 `+1`，从而**同时拦截“A→B 换主”和“A→A 同 ID 重建”两类串写与误扣**。
+
+| 对比维度 | 原 `generation`（`master`） | 新 `slot_tag`（F128） |
+|---|---|---|
+| **绑定与计数对象** | 逻辑端点 `(instance_id, endpoint_id)` | 物理槽位 `slot` |
+| **防 A→B 槽位复用串写** | ❌ A、B 首次上线均为 `0`，无法区分 | ✅ 物理槽位换主必 `+1`，直接拦截 |
+| **防 A→A 同 ID 跨代误扣** | 🟡 理论上 `+1`，但依赖进程内字典，Mgmt 重启会丢失 | ✅ 必 `+1`，且持久保存在 SHM 槽位本身 |
+| **是否纳入硬件 CAS** | ❌ 独立 `u16` 非原子字段，CAS 前单独读取 | ✅ 嵌入 128 位 `ledger`（位 96–125）与 `stats`（位 64–93），随主账本整字 CAS |
+| **位宽与历史保留** | `u16`（最大 65,535），依赖 `writer.py` 内存字典 `_generation` | **30 位**（约 10.7 亿代，禁止回绕，耗尽停用该槽），删除置 `VALID=0` 时留存最后 `tag`，Mgmt 重启可直接从共享段恢复 |
+
+> [!TIP]
+> **F128 为何仍保留 `generation` 字段？**
+> F128 在 `role_gen` 高 32 位保留并扩宽了 `generation: u32`，但将其角色彻底降级为**接口兼容与运维诊断统计**（记录某逻辑端点上下线次数），**不再参与并发安全裁决**；所有跨代隔离与 CAS 校验统一由 `slot_tag` 承担。
+
+### 2.3 `slot_tag` 如何根治槽位复用串写
 
 ![槽位复用时 master 与 F128 的写入结果对比](./images/slot_tag.png)
 
@@ -149,7 +181,7 @@ F128 严格区分“逻辑端点”、“物理槽位”与“物理代次”三
 > - **`F128`**：CAS 对完整 128 位主账本（含 `VALID`、`BLOCKED`、`slot_tag`、`request_count`、`active_tokens`）做整字比较；期望字的 `tag=100` 与当前字的 `tag=101` 不一致，硬件 CAS 原子失败，B 的账本丝毫不受影响，Worker 返回 `STALE_SLOT` 后刷新成员并重新选点。
 > - 若 Worker 的 CAS 恰好在 Mgmt 失效旧槽位之前成功，则提交发生在旧代次内，随后 Mgmt 将旧槽位失效并以新 `tag=101` 初始化 B，旧值不会泄漏到 B。
 
-### 2.3 从独立写入到 128 位联合提交
+### 2.4 从独立写入到 128 位联合提交
 
 ![!1815 两次独立 CAS 与 F128 一次联合 CAS 的可见性对比](./images/cas_commit.png)
 
