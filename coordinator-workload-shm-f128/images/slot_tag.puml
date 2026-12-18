@@ -1,0 +1,42 @@
+@startuml
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName Hiragino Sans GB
+skinparam defaultFontSize 17
+skinparam dpi 145
+skinparam roundcorner 12
+skinparam sequence {
+    ArrowColor #365477
+    LifeLineBorderColor #A1B3C7
+    ParticipantBackgroundColor #EDF4FC
+    ParticipantBorderColor #9DB8D6
+    ParticipantFontColor #12395F
+    ParticipantFontSize 18
+    ArrowFontSize 16
+    ArrowFontColor #142D48
+    DividerBackgroundColor #F3F6FA
+    DividerBorderColor #CDD9E5
+    DividerFontColor #183852
+    DividerFontSize 16
+}
+skinparam NoteBackgroundColor #F3F6FA
+skinparam NoteBorderColor #FFFFFF
+skinparam NoteFontColor #183852
+skinparam NoteFontSize 16
+hide footbox
+skinparam ParticipantPadding 30
+skinparam BoxPadding 10
+participant "Worker  ·  给 A 加 40" as W
+participant "共享内存  ·  物理槽 1" as S
+participant "Mgmt  ·  替换端点" as M
+S -> W : 读到 A，负载 0，在途 0
+note over W,S #EAF3FD : F128 同时保存 A 的槽位代次 tag = 100
+M -> S : 删除 A，原账本失效
+M -> S : B 复用槽 1，负载 0，在途 0
+note over S,M #EAF3FD : 槽号相同，B 的代次变为 tag = 101
+== 同一时刻，分别看两种实现 ==
+W -[#C74A36]> S : master 只比较负载，0 = 0
+note over W,S #FDEBE7 : <color:#A33220><b>写入成功，B 被误记 40</b></color>
+W -[#00816D]> S : F128 联合比较，tag 100 ≠ 101
+note over W,S #E2F6EF : <color:#006552><b>拒绝旧写入，B 仍为 0，Worker 重新选点</b></color>
+@enduml

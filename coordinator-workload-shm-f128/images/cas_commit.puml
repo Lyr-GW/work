@@ -1,0 +1,44 @@
+@startuml
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName Hiragino Sans GB
+skinparam defaultFontSize 17
+skinparam dpi 145
+skinparam roundcorner 12
+skinparam sequence {
+    ArrowColor #365477
+    LifeLineBorderColor #A1B3C7
+    ParticipantBackgroundColor #EDF4FC
+    ParticipantBorderColor #9DB8D6
+    ParticipantFontColor #12395F
+    ParticipantFontSize 18
+    ArrowFontSize 16
+    ArrowFontColor #142D48
+    DividerBackgroundColor #F3F6FA
+    DividerBorderColor #CDD9E5
+    DividerFontColor #183852
+    DividerFontSize 16
+}
+skinparam NoteBackgroundColor #F3F6FA
+skinparam NoteBorderColor #FFFFFF
+skinparam NoteFontColor #183852
+skinparam NoteFontSize 16
+hide footbox
+skinparam ParticipantPadding 30
+skinparam BoxPadding 10
+participant "Worker A  ·  申请 +40" as W
+participant "同一端点的主账本" as S
+participant "Worker B  ·  读取评分" as R
+== !1815  请求数校验路径  ·  两次独立提交 ==
+note over W,R : 初始值为（负载 100，在途 3）
+W -> S : 第一次 CAS，负载 100 → 140
+S -[#C74A36]> R : 读到（140，3）
+note over S,R #FDEBE7 : <color:#A33220><b>负载已加，请求数还没加</b></color>
+W -> S : 第二次 CAS，在途 3 → 4
+note over W,S : 若第二次失败，必须撤销第一步的 +40
+== F128  ·  从相同的初始值开始，联合提交 ==
+S -[#00816D]> R : 提交前（100，3）
+W -[#00816D]> S : 一次 CAS，(100，3) → (140，4)
+S -[#00816D]> R : 提交后（140，4）
+note over W,R #E2F6EF : <color:#006552><b>主账本整字读取，看不到本次分配的中间状态。失败时两项都不改。</b></color>
+@enduml

@@ -1,0 +1,21 @@
+@startdot
+digraph G {
+graph [bgcolor="#ffffff", pad="0.12", dpi=155, ranksep=0.24,nodesep=0.15]
+node [shape=plain,fontname="Hiragino Sans GB",fontsize=15,fontcolor="#1a3954"]
+edge [color="#326fa3",penwidth=1.6,arrowsize=.77]
+old [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="2" CELLPADDING="9">
+<TR><TD COLSPAN="5" BGCOLOR="#213D5D"><FONT COLOR="#ffffff"><B>master　/　每槽 32 B　/　各字段分别更新</B></FONT></TD></TR>
+<TR><TD WIDTH="178" BGCOLOR="#EFF3F8">0–8 B<BR/>iid、eid、role</TD><TD WIDTH="170" BGCOLOR="#E4ECF6">9–11 B<BR/>flags、generation</TD><TD WIDTH="152" BGCOLOR="#DEEAFB">12–15 B<BR/>request_count</TD><TD WIDTH="166" BGCOLOR="#DEEAFB">16–23 B<BR/>active_tokens</TD><TD WIDTH="170" BGCOLOR="#FBEED8">24–31 B<BR/>total_requests</TD></TR>
+</TABLE>>]
+fresh [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="2" CELLPADDING="9">
+<TR><TD COLSPAN="4" BGCOLOR="#03655E"><FONT COLOR="#ffffff"><B>F128　/　每槽 64 B　/　主账本联合提交，累计指标单独更新</B></FONT></TD></TR>
+<TR><TD WIDTH="212" BGCOLOR="#E4ECF6">0–15 B　元数据<BR/>2 × AtomicU64</TD><TD WIDTH="212" PORT="ledger" BGCOLOR="#C5F0E3"><B>16–31 B　主账本</B><BR/>AtomicU128</TD><TD WIDTH="212" BGCOLOR="#FBEED8">32–47 B　累计指标<BR/>AtomicU128</TD><TD WIDTH="202" BGCOLOR="#F3F5F7">48–63 B　填充<BR/>保留 16 B</TD></TR>
+</TABLE>>]
+word [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="2" CELLPADDING="9">
+<TR><TD COLSPAN="5" BGCOLOR="#DAF5EE"><FONT COLOR="#035F55"><B>主账本的 128 位　/　高位在左，低位在右</B></FONT></TD></TR>
+<TR><TD WIDTH="110" BGCOLOR="#EAF8F4">127<BR/>VALID</TD><TD WIDTH="122" BGCOLOR="#EAF8F4">126<BR/>BLOCKED</TD><TD WIDTH="170" BGCOLOR="#B0E7D8">125–96<BR/><B>slot_tag · 30 位</B></TD><TD WIDTH="206" BGCOLOR="#E3EFFD">95–64<BR/>request_count · u32</TD><TD WIDTH="228" BGCOLOR="#D7E6F8">63–0<BR/>active_tokens · f64</TD></TR>
+</TABLE>>]
+old -> fresh
+fresh:ledger:s -> word:n [color="#067B6F"]
+}
+@enddot
